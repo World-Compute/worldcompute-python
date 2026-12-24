@@ -5,8 +5,10 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import sys
 
 import worldcompute
+from ._console import livekit_console_logs
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -23,7 +25,38 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--base-url", default="https://worldcompute.org")
     parser.add_argument("--no-browser", action="store_true", help="Print the login URL")
     parser.add_argument("--login-method", choices=("device", "loopback"), default="device")
+    parser.add_argument("--reauth", action="store_true",
+                        help="Sign in again, even if a saved login or WC_ACCESS_TOKEN exists")
+    parser.add_argument("--logout", action="store_true",
+                        help="Delete the saved login and exit without connecting to a cell")
+    parser.add_argument("--verbose", action="store_true",
+                        help="Show LiveKit warnings and the full status JSON")
     return parser
+
+
+def _print_status(status: dict, *, verbose: bool) -> None:
+    if verbose:
+        print("Status:", json.dumps(status, indent=2))
+        return
+
+    ages = status.get("age_s") or {}
+    age_text = ", ".join(f"{name}={age:.2f}s" for name, age in ages.items())
+    freshness = "fresh" if status.get("fresh") else "stale"
+    print(f"Status: {freshness}" + (f" ({age_text})" if age_text else ""))
+    if not status.get("fresh"):
+        return
+
+    joints = status.get("joints") or {}
+    if "position_rad" in joints:
+        positions = ", ".join(f"{position:.3f}" for position in joints["position_rad"])
+        print(f"  joints rad: [{positions}]")
+    gripper = status.get("gripper") or {}
+    if "opening" in gripper:
+        print(f"  gripper opening: {gripper['opening']:.3f}")
+    control = status.get("control") or {}
+    if control:
+        print(f"  mode: {control.get('mode', 'unknown')}; active: {control.get('active', False)}; "
+              f"fault: {control.get('fault') or 'none'}")
 
 
 async def main(argv: list[str] | None = None) -> None:
@@ -48,9 +81,14 @@ async def main(argv: list[str] | None = None) -> None:
 
     control = args.control or bool(args.goto)
     async with worldcompute.WorldCompute(base_url=args.base_url, broker_url=args.broker_url) as wc:
-        if not wc.access_token:
+        if args.logout:
+            await wc.logout()
+            print("Saved World Compute login removed.")
+            return
+        if args.reauth or not wc.access_token:
             await wc.login(physical=control or args.physical,
-                           open_browser=not args.no_browser, method=args.login_method)
+                           open_browser=not args.no_browser, method=args.login_method,
+                           force=args.reauth)
         if args.robot:
             mode = "physical" if args.physical else "simulation"
             async with wc.robot(args.robot, mode=mode) as robot:
@@ -69,8 +107,14 @@ async def main(argv: list[str] | None = None) -> None:
             raise worldcompute.ControlsError(f"Cell {selected['id']!r} is offline; start its cell gateway")
         print(f"Cell: {selected['id']} ({selected['name']})")
         async with wc.cell(selected["id"], access="control" if control else "observe") as cell:
-            print("Status:", json.dumps(await cell.status(), indent=2))
-            print("Saved poses:", ", ".join(await cell.poses()))
+            status = await cell.status()
+            _print_status(status, verbose=args.verbose)
+            if status.get("fresh") is not True:
+                raise worldcompute.ControlsError(
+                    "Cell connected, but ROS feedback is stale. Check the YAM driver, CAN, and gateway ROS delivery"
+                )
+            poses = await cell.poses()
+            print("Saved poses:", ", ".join(poses) if poses else "(none)")
             if args.goto:
                 request_id = await cell.goto(args.goto, duration_s=args.duration)
                 print("Move result:", json.dumps(await cell.wait(request_id), indent=2))
@@ -78,10 +122,11 @@ async def main(argv: list[str] | None = None) -> None:
 
 def run() -> None:
     """Invoke the async quickstart from the console entry point."""
-    try:
-        asyncio.run(main())
-    except worldcompute.ControlsError as error:
-        raise SystemExit(str(error)) from error
+    with livekit_console_logs(verbose="--verbose" in sys.argv[1:]):
+        try:
+            asyncio.run(main())
+        except worldcompute.ControlsError as error:
+            raise SystemExit(str(error)) from error
 
 
 if __name__ == "__main__":

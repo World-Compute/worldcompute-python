@@ -4,7 +4,7 @@ Control a registered World Compute robot from a Python program on your computer.
 Use the same API for its simulated twin and physical arm. Source and primary
 maintainer: [World Compute](https://github.com/worldcompute001), team@worldcompute.org.
 
-**Published alpha:** [worldcompute 0.1.0a2](https://pypi.org/project/worldcompute/0.1.0a2/) uses device login and the older SO100 station route. Its default quickstart cannot connect to the YAM cell. The cell-first quickstart below is on this review branch and has not yet been published to PyPI. The SO100 simulation and attended reset were validated with the published route; YAM cell access still needs a live gateway check.
+**Published alpha:** [worldcompute 0.1.0a2](https://pypi.org/project/worldcompute/0.1.0a2/) uses device login and the older SO100 station route. Its default quickstart cannot connect to the YAM cell. The cell-first quickstart below is on this review branch and has not yet been published to PyPI. The SO100 simulation and attended reset were validated with the published route; the YAM operator quickstart has returned fresh joint, gripper, and control feedback through the broker. A remote motion command has not yet been tested.
 
 ## Install and run
 
@@ -15,17 +15,28 @@ python -m pip install worldcompute==0.1.0a3
 worldcompute-quickstart
 ```
 
-For this review branch, install it in a virtual environment with `python -m pip install -e .` and run `worldcompute-quickstart`. It signs in to the World Compute website, selects the first online cell granted to your account, and prints its status and saved poses. It does not submit a move unless `--goto` is supplied. Use `--cell yam-lab` to select a specific enrolled cell. The temporary broker origin is `https://world-compute-orchestrator.vercel.app`; override it with `--broker-url` or `WC_BROKER_URL` once the custom domain is ready.
+For this review branch, install it in a virtual environment with `python -m pip install -e .` and run `worldcompute-quickstart`. On the first run it signs in to the World Compute website. Later runs reuse the saved login and refresh it silently while the grant remains valid. The command selects the first online cell granted to your account, then prints a compact status summary and saved poses. It does not submit a move unless `--goto` is supplied. Use `--cell yam-lab` to select a specific enrolled cell. Add `--verbose` to see the full status JSON and LiveKit warnings when troubleshooting; connection errors and robot faults remain visible by default. The temporary broker origin is `https://world-compute-orchestrator.vercel.app`; override it with `--broker-url` or `WC_BROKER_URL` once the custom domain is ready.
+
+If the cell is connected but its ROS feedback is stale, quickstart stops before querying poses or requesting a move. Check the YAM driver and CAN connection, then verify ROS messages reach the broker gateway container before reconnecting.
 
 Requires Python 3.11+, an online station, and outbound HTTPS/WebRTC connectivity.
 Anyone can create a World Compute account and sign in. The default OAuth device
 login prints a short code and opens the World Compute verification page. Sign in
 and confirm the code in a browser on this computer or another device, including
 a phone. The Python process polls the website over outbound HTTPS; it does not
-open a local port. The code expires after ten minutes. The SDK keeps scoped tokens
-in memory, so there is no API key to create or copy. If needed, the previous
+open a local port. The code expires after ten minutes. The SDK saves the refresh
+grant in your operating system's credential store and keeps the access token in
+memory. The grant lasts up to seven days; expiry or revocation requires another
+sign-in. There is no plaintext credential-file fallback, so a machine without
+an available credential store will ask you to sign in on each run. There is no
+API key to create or copy. If needed, the previous
 desktop callback remains available with `await wc.login(method="loopback")` or
 `worldcompute-quickstart --login-method loopback`; that method needs port 8765 free.
+
+Use `worldcompute-quickstart --reauth` to sign in again, including when
+`WC_ACCESS_TOKEN` is set. Use `worldcompute-quickstart --logout` to remove the
+saved login without connecting to a cell. If you set `WC_ACCESS_TOKEN`, remove
+it from your environment separately to stop using that explicit token.
 
 ```bash
 git clone https://github.com/worldcompute001/worldcompute-python.git
@@ -36,7 +47,25 @@ python -m pip install -e .
 python examples/quickstart.py
 ```
 
-The older SO100 example still lives at `examples/quickstart.py`. The installed command uses the cell route by default. To request a named YAM pose explicitly, run `worldcompute-quickstart --cell yam-lab --goto home --duration 5`. This requests the robot-control OAuth scope and reports the measured result. The cell gateway must be online, and the broker must grant your account control access.
+To watch the YAM cell without claiming control:
+
+```bash
+python examples/watch_cell.py --cell yam-lab --count 10 --interval 1
+```
+
+This read-only example lists saved pose names and polls live joint, gripper,
+and control state once per second. It checks feedback freshness and does not
+claim control or send a move. An empty saved-pose list means no poses have been
+saved on the cell yet. Add `--pose NAME` to inspect one saved pose without
+moving the arm.
+The example also accepts `--verbose` for full status JSON and LiveKit warnings.
+Add `--reauth` to sign in again before watching the cell.
+
+The general `examples/quickstart.py` and the installed command use the cell
+route by default. To request a named YAM pose explicitly, run
+`worldcompute-quickstart --cell yam-lab --goto home --duration 5`. This requests
+the robot-control OAuth scope and reports the measured result. The cell gateway
+must be online, and the broker must grant your account control access.
 
 After the simulation succeeds, have an operator watch the arm and clear its path.
 The older SO100 route remains available explicitly:
@@ -78,7 +107,8 @@ the cells granted to your account. The broker returns short-lived LiveKit room
 access; the cell gateway verifies each RPC against your actual LiveKit identity.
 The SDK, broker, and cell gateway code is on review branches. The broker is
 deployed at its Vercel URL, and the `yam-lab` demo cell has been enrolled.
-An end-to-end YAM session is still pending. `api.worldcompute.org` is awaiting DNS. The earlier
+An observe-only YAM session returned fresh state end to end. A remote motion
+command has not yet been tested. `api.worldcompute.org` is awaiting DNS. The earlier
 `wc.robot(...)` API remains available explicitly for its SO100 station.
 
 ```python
@@ -112,9 +142,11 @@ releasing control; an uncertain cancellation is reported as `OutcomeUnknown`.
 Broker permissions expire after ten minutes. Open a new cell context after
 expiry; the SDK does not silently reconnect or replay motion.
 
-OAuth credentials remain in memory. Access tokens refresh while making HTTP
-requests. For automation an already authorized access token may be supplied via
-`WC_ACCESS_TOKEN`; it expires and has no automatic refresh without a login grant.
+The refresh grant is stored in the operating system's credential store. Access
+tokens stay in memory and refresh while making HTTP requests. For automation an
+already authorized access token may be supplied via `WC_ACCESS_TOKEN`; it expires
+and is not refreshed automatically. Remove that environment variable to use the
+saved login instead.
 Never share tokens, use browser cookies or embed the confidential ChatGPT secret.
 
 ## Commands
