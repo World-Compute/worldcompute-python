@@ -438,3 +438,16 @@ used the current exact GPU simulation; a separate SIGINT qualification returned
 exit 130 during a move, performed cleanup, and did not execute the script's next
 gripper command. The first fresh-interpreter live probe encountered a macOS
 credential-access limitation; that probe is not counted as live qualification.
+
+The installed wheel subsequently ran `examples/hello_robot.py` successfully from
+outside the source tree on the existing authorized Python 3.14 interpreter. The
+script connected to `yam-sim`, completed its command sequence, and released
+control. The editable development environment now also exposes `worldcompute`.
+
+GitHub release `v0.1.0a3` points to merged commit
+`596dbd69dcc6aa936728275cdd2a6e5ffbc23f26`. Push, PR, and release-build CI passed.
+Release workflow `52614614084` built and installed both console entry points,
+but its PyPI upload failed with `invalid-publisher`: the repository now belongs
+to `World-Compute`, and PyPI has no publisher matching those claims. The release
+is available from GitHub; PyPI publication is pending an owner configuration
+update. The README uses the immutable GitHub tag until that upload is completed.

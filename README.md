@@ -25,8 +25,12 @@ Use Python 3.11 or newer in a virtual environment:
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install --upgrade 'worldcompute==0.1.0a3'
+python -m pip install --upgrade 'worldcompute @ git+https://github.com/World-Compute/worldcompute-python.git@v0.1.0a3'
 ```
+
+This installs the published GitHub release. The `0.1.0a3` PyPI upload is awaiting
+the repository owner's trusted-publisher update after the GitHub organization
+move. Once uploaded, `python -m pip install worldcompute==0.1.0a3` is equivalent.
 
 On Windows, activate with `.venv\Scripts\Activate.ps1` in PowerShell.
 
