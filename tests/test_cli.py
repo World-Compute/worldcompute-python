@@ -191,7 +191,9 @@ except BaseException:
     with pytest.raises(asyncio.CancelledError):
         await task
     for _ in range(100):
-        if stopped.exists():
+        # The worker creates the file before write_text has written its content.
+        # Existence alone can race the write on a busy CI runner.
+        if stopped.exists() and stopped.read_text() == "blocked":
             break
         await asyncio.sleep(.01)
     assert stopped.read_text() == "blocked"
