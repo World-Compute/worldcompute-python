@@ -12,7 +12,7 @@ publisher at https://pypi.org/manage/account/publishing/ with:
 | Field | Value |
 |---|---|
 | PyPI project | `worldcompute` |
-| GitHub owner | `worldcompute001` |
+| GitHub owner | `World-Compute` |
 | Repository | `worldcompute-python` |
 | Workflow filename | `publish.yml` |
 | Environment | `pypi` |
@@ -25,17 +25,24 @@ Reference: https://docs.pypi.org/trusted-publishers/creating-a-project-through-o
 ## Release
 
 1. Merge the release PR with green CI. Check `pyproject.toml` version.
-2. Publish a GitHub prerelease tagged `v0.1.0a2` from that exact merged commit.
+2. Publish a GitHub prerelease tagged `v0.1.0a3` from that exact merged commit.
 3. The `publish.yml` workflow tests, builds and checks the distributions, installs
    the wheel into a clean environment, then publishes using short-lived identity.
-4. Verify `python -m pip install worldcompute==0.1.0a2` in a new environment.
-5. Run `worldcompute-quickstart` against simulation with a fresh device-code login
-   in a browser, including a browser on another device if available.
-   Physical testing is separate and requires attended clearance.
+4. Verify `python -m pip install worldcompute==0.1.0a3` in a new environment.
+   Outside the source tree, check `worldcompute --version`, `worldcompute --help`,
+   `worldcompute run --help`, and the retained `worldcompute-quickstart --help`.
+5. Run `worldcompute cells`, then `worldcompute run demo.py --cell yam-sim`
+   against the exact running simulation. Verify confirmed motion and cleanup,
+   saved-login reuse, and an interrupted move. Physical testing is separate.
 6. Update README and website publication status only after upload succeeds.
 
 Do not reuse a published version. For a defective release, yank it on PyPI and
 publish a corrected version. No hardware or service rollout is involved.
+
+The GitHub repository moved from `worldcompute001` to `World-Compute`. A trusted
+publisher registered for the old owner does not authorize the new owner: verify
+the PyPI project's publisher matches the current owner, repository, workflow,
+and environment. A failed publishing job is not a published release.
 
 ## Qualification evidence
 

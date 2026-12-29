@@ -1,121 +1,148 @@
-# World Compute Python SDK
+# World Compute
 
-Control a registered World Compute robot from a Python program on your computer.
-Use the same API for its simulated twin and physical arm. Source and primary
-maintainer: [World Compute](https://github.com/worldcompute001), team@worldcompute.org.
-
-**Alpha release:** [worldcompute 0.1.0a2](https://pypi.org/project/worldcompute/0.1.0a2/) is available on PyPI with device login by default.
-The standalone quickstart has passed against the remote simulated twin: OAuth
-login, LiveKit admission, measured reset completion, and stop/release. Physical
-SDK reset also passed on SO100 with all six measured joints within 0.5° of the saved pose, followed by stop/release. Physical validation covered that reset. See the [World Compute Python guide](https://worldcompute.org/docs/controls) for setup and command examples.
-
-## Install and run
-
-Install and run without cloning:
-
-```bash
-python -m pip install worldcompute==0.1.0a2
-worldcompute-quickstart
-```
-
-This is an alpha release; pin the version when evaluating the SDK.
-
-Requires Python 3.11+, an online station, and outbound HTTPS/WebRTC connectivity.
-Anyone can create a World Compute account and sign in. The default OAuth device
-login prints a short code and opens the World Compute verification page. Sign in
-and confirm the code in a browser on this computer or another device, including
-a phone. The Python process polls the website over outbound HTTPS; it does not
-open a local port. The code expires after ten minutes. The SDK keeps scoped tokens
-in memory, so there is no API key to create or copy. If needed, the previous
-desktop callback remains available with `await wc.login(method="loopback")` or
-`worldcompute-quickstart --login-method loopback`; that method needs port 8765 free.
-
-```bash
-git clone https://github.com/worldcompute001/worldcompute-python.git
-cd worldcompute-python
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -e .
-python examples/quickstart.py
-```
-
-The example opens account login, discovers registered arms, connects through
-LiveKit, resets the **simulation**, polls measured completion, and stops/releases
-the session. Simulation does not claim or move the physical arm. The station must
-still be connected. The roster is configuration, not proof of motor readiness.
-
-After the simulation succeeds, have an operator watch the arm and clear its path.
-Use the ID of the arm you intend to move. For the installed SDK, run the physical reset with:
-
-```bash
-worldcompute-quickstart --robot so100 --physical
-```
-
-Type `RESET`, then sign in and confirm the terminal code in the browser. Physical sessions share
-the playground queue. If another session owns the arm, wait for your turn.
-A physical reset requires fresh motor readings and valid calibrated limits. Reset is not
-an out-of-range recovery routine; missing motor limits must be resolved by the
-operator. Stop holds position; it does not remove motor power.
-
-## Your own program
+Write robot commands in Python. World Compute connects them to your running GPU
+simulation through the broker and LiveKit.
 
 ```python
-import asyncio
-from worldcompute import WorldCompute
-
-async def main():
-    async with WorldCompute() as wc:
-        await wc.login()  # use physical=True only when you need real motion
-        robots = await wc.robots()
-        if not robots:
-            raise RuntimeError("No registered robot available")
-        async with wc.robot(robots[0]['id'], mode="simulation") as robot:
-            request_id = await robot.reset()
-            print("Accepted request:", request_id)
-            print("Measured completion:", await robot.wait(request_id))
-
-asyncio.run(main())
+robot.move_joints([0, 34, 45, -23, 11, 6], degrees=True)
+robot.move_gripper(0.8)
+robot.move_joints([20, 34, 45, -23, 11, 6], degrees=True)
 ```
-
-OAuth credentials remain in memory. Access tokens refresh while making HTTP
-requests. For automation an already authorized access token may be supplied via
-`WC_ACCESS_TOKEN`; it expires and has no automatic refresh without a login grant.
-Never share tokens, use browser cookies or embed the confidential ChatGPT secret.
-
-## Commands
-
-| Method | Input / behavior |
-|---|---|
-| `target(positions)` | Named joint targets, radians |
-| `sequence_targets(waypoints)` | List of waypoints with a `positions` dictionary and optional `pause_ms` and `timeout_ms` |
-| `follow(positions)` | Reliable updates of named target positions |
-| `jog(velocities)` | Initialize a velocity stream, radians/second |
-| `publish_jog(velocities)` | Latest-input data packets after jog initialization |
-| `reset()` | This registered arm's saved reset pose |
-| `wait(request_id)` | Require measured completion, not just acceptance |
-| `state()` | Read state and execution history |
-| `hold()` | End the current action, retain the session |
-| `stop()` | Close and release the session |
-
-Target/sequence/reset accept `request_id=` for stable correlation. Command methods
-return that ID after acceptance. Context managers renew sessions every two seconds
-and attempt stop before disconnect. Hold before changing action types. If renewal
-or transport fails, new inputs are blocked; there is no automatic replay.
-
-`OutcomeUnknown.request_id` identifies an uncertain command. Inspect the original
-execution in `(await robot.state())["executions"]` when state is reachable. Avoid automatic retries. A transport failure may also leave
-Stop unconfirmed; the SDK raises instead of claiming the arm stopped. A powered
-robot requires an attended hardware stop procedure if communications are lost.
-
-## Development and release
 
 ```bash
-python -m pip install -e '.[test]'
-pytest -q
-python -m build
+worldcompute run demo.py --cell yam-sim
 ```
 
-Tests use isolated HTTP/LiveKit doubles and do not qualify physical movement.
-Backend tests separately exercise OAuth and admission. Live end-to-end simulation
-and attended physical testing must be reported separately. See [release instructions](docs/releasing.md) for GitHub-to-PyPI trusted publishing.
-Publishing requires the World Compute PyPI owner to register the publisher first.
+The CLI handles sign-in, discovery, connection, waiting for moves, and cleanup.
+Your script gets a connected `robot` and runs its commands in order over **one
+connection**. Physics and controls run on the GPU PC; your script can run on your
+laptop.
+
+## 1. Install
+
+Use Python 3.11 or newer in a virtual environment:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade 'worldcompute==0.1.0a3'
+```
+
+On Windows, activate with `.venv\Scripts\Activate.ps1` in PowerShell.
+
+For a source checkout, use `python -m pip install -e '.[test]'` from this repo.
+
+## 2. Find your simulation
+
+```bash
+worldcompute cells
+```
+
+On the first run, follow the browser sign-in instructions. Later runs reuse the
+saved login through your operating system's credential store. You can also sign
+in explicitly with `worldcompute login`.
+
+Your account needs access to an already running cell. The starter commands select
+`yam-sim` on `gpu-pc`, with configuration `yam-simulation` and target `simulation`.
+The cell must report fresh runtime readiness. This CLI release runs simulated
+targets; it does not start a GPU host or connect to physical hardware.
+
+## 3. Write your first script
+
+Save this as `demo.py`:
+
+```python
+# World Compute supplies robot when it runs this file.
+robot.move_joints([0, 34, 45, -23, 11, 6], degrees=True, duration_s=2)
+robot.move_gripper(0.8)  # 80% open
+robot.move_joints([20, 34, 45, -23, 11, 6], degrees=True, duration_s=2)
+```
+
+Run it:
+
+```bash
+worldcompute run demo.py --cell yam-sim
+```
+
+Each command waits for confirmed completion before the next line runs. The final
+joint target stays held by the simulator after the script exits and releases
+control. Press **Ctrl-C** to interrupt a running script; the runner attempts to
+cancel the original pending move and release its connection. A canceled move
+does not promise a final held pose.
+
+To watch, open the [playground](https://api.worldcompute.org/playground) and click
+**Connect** before running your script. Leave it connected as an observer while
+Python controls the simulator.
+
+The same ready-to-run script is in [examples/hello_robot.py](examples/hello_robot.py).
+
+## Save and return
+
+Add these commands inside your script:
+
+```python
+robot.save_pose("my-first-pose")
+robot.move_joints([0, 34, 45, -23, 11, 6], degrees=True)
+robot.move_to_pose("my-first-pose")
+```
+
+Saved poses contain measured joint coordinates and gripper opening. Return moves
+the arm and then the gripper, keeping the arm held. Saved names must be unique and
+at most 40 characters; choose a new name on another run, or return to an existing
+one without saving it again.
+
+## Commands you can use
+
+| Command | What it does |
+| --- | --- |
+| `robot.move_joints([j1, j2, j3, j4, j5, j6], degrees=True)` | Move six joints and hold the endpoint |
+| `robot.move_gripper(0.8)` | Set opening: `0` closed, `1` open |
+| `robot.save_pose("home")` | Save the current measured pose under a new name |
+| `robot.move_to_pose("home")` | Return to saved coordinates and keep holding |
+| `robot.poses()` | List saved pose names |
+| `robot.get_pose("home")` | Read a saved pose without moving |
+| `robot.status()` | Read measured state and freshness |
+| `robot.info()` | Read the connected device's information |
+
+Angles use radians unless you pass `degrees=True`. Joint and saved-pose moves
+default to two seconds per move; gripper moves default to one second. Set
+`duration_s=3` to change that. `timeout=30` sets the completion-wait limit for each
+move. Errors stop the sequence; uncertain commands are never automatically replayed.
+
+## Another cell or configuration
+
+```bash
+worldcompute run demo.py \
+  --cell yam-sim --host gpu-pc \
+  --configuration yam-simulation --target simulation
+```
+
+The CLI selects the exact configuration revision and runtime returned by
+discovery. It does not silently switch to another runtime if that one changes.
+Use `--broker-url` or `WC_BROKER_URL` to choose a different broker; the CLI defaults
+to `https://api.worldcompute.org`. Use `--verbose` for connection diagnostics.
+
+Scripts are ordinary local Python: imports, loops, functions, and conditionals
+work as usual. You can import sibling files, and the working directory remains
+the directory where you invoked the CLI. Pass script arguments after `--`:
+
+```bash
+worldcompute run demo.py --cell yam-sim -- my-script-argument
+```
+
+## Going further
+
+- [Async Python example](examples/simple_simulation.py): manage your own
+  `WorldCompute` client and connection; use `await robot.move_joints(...)`.
+- [Live camera viewer](examples/watch_simulation.py): receive the GPU's MuJoCo
+  camera through the SDK.
+- [Implementation and measured results](docs/implementation-plan.md).
+- [Advanced examples and earlier API routes](docs/development-history.md).
+- [Release process](docs/releasing.md).
+
+The existing async `joints()`, `gripper()`, and `goto()` methods still return
+request IDs for explicit `wait()` and `cancel()` control. Existing
+`worldcompute-quickstart` users can keep using that command.
+
+For development, run `python -m pytest -q` and `python -m build`. Automated tests
+use isolated services; measured GPU simulation results are documented separately.
