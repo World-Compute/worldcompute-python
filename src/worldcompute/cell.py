@@ -9,10 +9,40 @@ import time
 import typing
 import uuid
 from datetime import datetime, timezone
+from contextlib import asynccontextmanager
 
 from .session import ControlsError, OutcomeUnknown
+from .selection import RuntimeSelection, validate_runtime_handshake
 
 _TERMINAL = frozenset(("succeeded", "aborted", "canceled", "rejected"))
+
+
+def _number(value: object, label: str, *, positive: bool = False) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{label} must be a finite number")
+    try:
+        result = float(value)
+    except OverflowError:
+        raise ValueError(f"{label} must be a finite number") from None
+    if not math.isfinite(result) or (positive and result <= 0):
+        raise ValueError(f"{label} must be {'positive and ' if positive else ''}finite")
+    return result
+
+
+def _positions(values: typing.Sequence[float], *, degrees: bool = False) -> list[float]:
+    if type(degrees) is not bool:
+        raise ValueError("degrees must be a boolean")
+    if not isinstance(values, (list, tuple)) or len(values) != 6:
+        raise ValueError("Expected six joint positions")
+    result = [_number(value, "joint position") for value in values]
+    return [math.radians(value) for value in result] if degrees else result
+
+
+def _opening(value: object) -> float:
+    result = _number(value, "gripper opening")
+    if not 0 <= result <= 1:
+        raise ValueError("gripper opening must be between zero and one")
+    return result
 
 
 class CellSession:
@@ -24,11 +54,15 @@ class CellSession:
         grant: Broker access response with signed permission and expiry.
     """
 
-    def __init__(self, participant: typing.Any, station: str, grant: dict[str, typing.Any]) -> None:
+    def __init__(self, participant: typing.Any, station: str, grant: dict[str, typing.Any],
+                 *, selection: RuntimeSelection | None = None, room: typing.Any = None) -> None:
         self.participant = participant
         self.station = station
         self.cell_id = grant["cell_id"]
         self.access = grant["access"]
+        self.selection = selection
+        self.backend = "simulation" if selection is not None else None
+        self._version = 2 if selection is not None else 1
         self._permission = grant["permission"]
         self._expires = datetime.fromisoformat(grant["expires_at"].replace("Z", "+00:00"))
         if self._expires.tzinfo is None:
@@ -37,6 +71,22 @@ class CellSession:
         self._claimed = False
         self.closed = False
         self.failure: Exception | None = None
+        self._room = room
+        self._cameras: set[typing.Any] = set()
+
+    @asynccontextmanager
+    async def camera(self, camera_id: str):
+        """Receive one named camera from this exact runtime; never claim control."""
+        from .camera import CameraStream
+
+        camera = CameraStream(self, camera_id)
+        self._cameras.add(camera)
+        try:
+            await camera.start()
+            yield camera
+        finally:
+            await camera.aclose()
+            self._cameras.discard(camera)
 
     async def _rpc(self, operation: str, args: dict[str, typing.Any] | None = None,
                    *, motion_id: str | None = None) -> dict[str, typing.Any]:
@@ -44,11 +94,11 @@ class CellSession:
             raise ControlsError("Cell session is disconnected or closed")
         if datetime.now(timezone.utc) >= self._expires:
             raise ControlsError("Cell permission expired; open a new cell session")
-        payload = json.dumps({"version": 1, "operation": operation,
+        payload = json.dumps({"version": self._version, "operation": operation,
                               "permission": self._permission, "args": args or {}}, allow_nan=False)
         try:
             raw = await self.participant.perform_rpc(destination_identity=self.station,
-                                                     method="wc.cell.v1", payload=payload,
+                                                     method=f"wc.cell.v{self._version}", payload=payload,
                                                      response_timeout=10)
             response = json.loads(raw)
         except Exception as error:
@@ -62,6 +112,12 @@ class CellSession:
         if not isinstance(result, dict):
             raise ControlsError("Cell returned an invalid result")
         return result
+
+    async def _open_runtime(self) -> None:
+        """Confirm the signed selection at the gateway before claiming control."""
+        if self.selection is None:
+            raise ControlsError("An explicit runtime selection is required")
+        validate_runtime_handshake(await self._rpc("session.open"), self.selection)
 
     async def status(self) -> dict[str, typing.Any]:
         """Return the last ROS state snapshot and its freshness."""
@@ -144,9 +200,10 @@ class CellSession:
             args["duration_s"] = duration_s
         try:
             result = await self._rpc("move.start", args, motion_id=request_id)
-        except OutcomeUnknown:
+        except (OutcomeUnknown, asyncio.CancelledError):
             # The gateway may have accepted the move before its reply was lost.
-            # Retain the ID so context cleanup can request cancellation.
+            # Retain the ID even when this task is canceled during submission,
+            # so context cleanup can cancel the original request without replay.
             self._active_moves.add(request_id)
             raise
         if not result.get("ok"):
@@ -163,9 +220,83 @@ class CellSession:
         """Move the gripper to a normalized opening from zero to one."""
         return await self.move("gripper", opening=opening, duration_s=duration_s)
 
-    async def joints(self, positions_rad: list[float], *, duration_s: float | None = None) -> str:
-        """Move six arm joints to absolute radians."""
-        return await self.move("joints", joints_rad=positions_rad, duration_s=duration_s)
+    async def joints(self, positions_rad: list[float], *, duration_s: float | None = None,
+                     hold_on_success: bool = False) -> str:
+        """Submit six absolute radians; optionally retain the confirmed endpoint.
+
+        Returns a request ID. ``hold_on_success`` requires a supporting gateway
+        and native controls worker; its default preserves the existing behavior.
+        """
+        if type(hold_on_success) is not bool:
+            raise ValueError("hold_on_success must be a boolean")
+        target = {"joints_rad": positions_rad}
+        if hold_on_success:
+            target["hold_on_success"] = True
+        return await self.move("joints", duration_s=duration_s, **target)
+
+    async def _wait_confirmed(self, request_id: str, timeout: float) -> dict[str, typing.Any]:
+        result = await self.wait(request_id, timeout=timeout)
+        if (result.get("ok") is not True or result.get("state") != "succeeded"
+                or result.get("confirmed") is not True):
+            raise ControlsError(f"Move {request_id} did not confirm successful arrival")
+        return result
+
+    async def move_joints(self, positions: typing.Sequence[float], *, degrees: bool = False,
+                          duration_s: float = 2, timeout: float = 30) -> dict[str, typing.Any]:
+        """Move, wait for confirmed arrival, and keep holding the requested joints.
+
+        Positions are six absolute radians, or degrees with ``degrees=True``.
+        Returns the terminal move report. An unconfirmed or failed move raises;
+        an uncertain outcome is never automatically resubmitted. Uses the current
+        control session and the native worker's ``hold_on_success`` support.
+        """
+        joints = _positions(positions, degrees=degrees)
+        duration_s = _number(duration_s, "duration_s", positive=True)
+        timeout = _number(timeout, "timeout", positive=True)
+        request_id = await self.joints(joints, duration_s=duration_s, hold_on_success=True)
+        return await self._wait_confirmed(request_id, timeout)
+
+    async def move_gripper(self, opening: float, *, duration_s: float = 1,
+                           timeout: float = 30) -> dict[str, typing.Any]:
+        """Move a normalized opening (0–1) and return its confirmed terminal report.
+
+        The arm retains its existing controller target. This does not establish
+        an arm hold if the arm was previously in gravity mode.
+        """
+        opening = _opening(opening)
+        duration_s = _number(duration_s, "duration_s", positive=True)
+        timeout = _number(timeout, "timeout", positive=True)
+        request_id = await self.gripper(opening, duration_s=duration_s)
+        return await self._wait_confirmed(request_id, timeout)
+
+    async def move_to_pose(self, name: str, *, duration_s: float = 2,
+                           timeout: float = 30) -> dict[str, typing.Any]:
+        """Return to saved measured coordinates, then keep the arm held.
+
+        Reads and validates the complete saved pose before moving. The arm and
+        optional gripper move sequentially; ``duration_s`` and ``timeout`` apply
+        to each move. Returns the final confirmed move report. If either move
+        fails, no subsequent move is sent. This resolves the saved coordinates
+        once and uses native endpoint hold, rather than capturing a later pose.
+        """
+        self._require_control()
+        if not isinstance(name, str) or not name:
+            raise ValueError("name must be a nonempty string")
+        duration_s = _number(duration_s, "duration_s", positive=True)
+        timeout = _number(timeout, "timeout", positive=True)
+        saved = await self.get_pose(name)
+        try:
+            joints = _positions(saved.get("joints_rad"))
+            has_gripper = saved.get("has_gripper")
+            if type(has_gripper) is not bool:
+                raise ValueError("has_gripper must be a boolean")
+            opening = _opening(saved.get("gripper_opening")) if has_gripper else None
+        except ValueError as error:
+            raise ControlsError(f"Saved pose is invalid: {error}") from error
+        result = await self.move_joints(joints, duration_s=duration_s, timeout=timeout)
+        if opening is not None:
+            result = await self.move_gripper(opening, duration_s=duration_s, timeout=timeout)
+        return result
 
     async def pose(self, xyz: list[float], xyzw: list[float], *, duration_s: float | None = None) -> str:
         """Move to an XYZ meter and XYZW quaternion target."""
@@ -209,6 +340,9 @@ class CellSession:
         if self.closed:
             return
         try:
+            for camera in tuple(self._cameras):
+                await camera.aclose()
+            self._cameras.clear()
             for request_id in tuple(self._active_moves):
                 await self.cancel(request_id)
                 if request_id in self._active_moves:

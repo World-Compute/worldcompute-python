@@ -31,6 +31,9 @@ jobs:
           python -m venv /tmp/wc-wheel
           /tmp/wc-wheel/bin/pip install dist/*.whl
           cd /tmp
+          /tmp/wc-wheel/bin/worldcompute --help
+          /tmp/wc-wheel/bin/worldcompute --version
+          /tmp/wc-wheel/bin/worldcompute run --help
           /tmp/wc-wheel/bin/worldcompute-quickstart --help
           /tmp/wc-wheel/bin/python -c 'from worldcompute import WorldCompute, RobotSession'
       - uses: actions/upload-artifact@v4

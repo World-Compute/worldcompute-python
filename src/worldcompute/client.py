@@ -5,17 +5,27 @@ import math
 import os
 import sys
 import time
+import typing
 from contextlib import asynccontextmanager
 from urllib.parse import urlparse
 from uuid import uuid4
 import httpx
 from ._token_cache import CachedGrant, KeyringTokenStore, TokenStoreUnavailable
+from ._discovery import validate_discovery
 from .session import RobotSession, ControlsError
+from .selection import RuntimeSelection, validate_runtime_grant
 
 
 _DEFAULT_BROKER_URL = 'https://world-compute-orchestrator.vercel.app'
 _CLIENT_ID = 'world-compute-python'
 _BASE_SCOPES = frozenset({'robot:read', 'simulator:control', 'offline_access'})
+_BROKER_ERROR_CODES = frozenset({
+    'auth_required', 'cell_auth_required', 'cell_not_found', 'access_denied',
+    'cell_offline', 'authorization_unavailable', 'invalid_cell_id',
+    'invalid_request', 'service_unavailable',
+    'target_not_found', 'unsupported_target', 'configuration_changed', 'runtime_changed',
+    'runtime_unavailable', 'control_busy', 'host_unavailable', 'livekit_unavailable',
+})
 
 
 class _InvalidGrant(Exception):
@@ -232,15 +242,114 @@ class WorldCompute:
         return (await self._request('GET', '/api/sdk/v1/robots'))['robots']
 
     async def _broker_request(self, method, path, body=None):
-        response = await self.broker_http.request(method, path, headers=await self._credentials(), json=body)
+        headers = await self._credentials()
+        try:
+            response = await self.broker_http.request(method, path, headers=headers, json=body)
+        except httpx.RequestError:
+            raise ControlsError('Cannot reach the cell broker') from None
+        try:
+            data = response.json()
+        except ValueError:
+            data = None
         if not response.is_success:
-            code = response.json().get('error', 'request_rejected') if response.headers.get('content-type', '').startswith('application/json') else 'request_rejected'
+            code = data.get('error') if isinstance(data, dict) else None
+            if not isinstance(code, str) or code not in _BROKER_ERROR_CODES:
+                code = 'request_rejected'
             raise ControlsError(f'Cell broker rejected request ({response.status_code}: {code})')
-        return response.json()
+        if not isinstance(data, dict):
+            raise ControlsError('Cell broker returned an invalid JSON response')
+        return data
 
     async def cells(self):
         """List cells granted to the current World Compute account."""
         return (await self._broker_request('GET', '/v1/cells'))['cells']
+
+    async def discover(self, *, version: int = 1) -> dict[str, typing.Any]:
+        """Read granted cells, host configuration catalogs, and target readiness.
+
+        Returns the full versioned discovery snapshot, including each
+        host's status, configuration revisions, components, and execution
+        targets. Unavailable hosts remain in the result with their failure
+        reason; a healthy host can have no configurations. Target readiness is
+        reported as supplied for the default version 1. Pass ``version=2`` for
+        measured runtime readiness, conservative observation age, runtime ID,
+        and individual checks. Expired observations become unavailable. Version
+        2 never silently falls back to version 1. Discovery is not a reservation
+        or permission to command the reported runtime.
+
+        Requires login with ``robot:read`` (the default login includes it).
+        Uses HTTPS only and never joins a room, claims control or activates a
+        runtime. The host reports its gateway connection as an observation.
+
+        Raises:
+            ControlsError: Authentication, transport, or broker failure, or an
+                invalid or unsupported catalog response.
+        """
+        if type(version) is not int or version not in (1, 2):
+            raise ValueError('discovery version must be 1 or 2')
+        started = time.monotonic()
+        snapshot = await self._broker_request('GET', f'/v{version}/discovery')
+        return validate_discovery(snapshot, version=version,
+                                  elapsed_s=max(0.0, time.monotonic() - started))
+
+    @asynccontextmanager
+    async def connect(self, selection: RuntimeSelection, *, access='observe'):
+        """Connect to exactly one discovered simulation runtime.
+
+        The broker checks the selection again and the gateway confirms it before
+        this context yields. ``control`` claims the remote slot after that
+        handshake. Default ``login()`` includes simulation control scope.
+        A stale selection is rejected; this method never refreshes discovery,
+        selects a replacement runtime, retries admission, or falls back to v1.
+        Context exit cancels tracked moves, releases control, and disconnects.
+        """
+        from urllib.parse import quote
+        from .cell import CellSession
+
+        if not isinstance(selection, RuntimeSelection):
+            raise ValueError('selection must be a RuntimeSelection')
+        if access not in ('observe', 'control'):
+            raise ValueError('access must be observe or control')
+        grant = await self._broker_request(
+            'POST', '/v2/cells/' + quote(selection.cell_id, safe='') + '/access',
+            {'access': access, 'selection': selection.to_dict()})
+        validate_runtime_grant(grant, selection, access)
+        from livekit import rtc
+        if self.room_factory is None:
+            room = rtc.Room()
+        else:
+            room = self.room_factory()
+        session = None
+        try:
+            credentials = grant['livekit']
+            await room.connect(credentials['url'], credentials['token'], options=rtc.RoomOptions(auto_subscribe=False))
+            station = grant['station']
+            deadline = time.monotonic() + 10
+            while station not in room.remote_participants:
+                if time.monotonic() >= deadline:
+                    raise ControlsError('Selected runtime did not join the LiveKit room')
+                await asyncio.sleep(.1)
+            session = CellSession(room.local_participant, station, grant, selection=selection, room=room)
+            if hasattr(room, 'on'):
+                room.on('disconnected', lambda *args: setattr(session, 'failure',
+                                                              ControlsError('LiveKit disconnected')))
+            await session._open_runtime()
+            if access == 'control':
+                await session.claim()
+            try:
+                yield session
+            except BaseException:
+                try:
+                    await session.close()
+                except Exception:
+                    # Preserve the original failure; gateway ownership cleanup
+                    # is also triggered when this participant disconnects.
+                    pass
+                raise
+            else:
+                await session.close()
+        finally:
+            await room.disconnect()
 
     @asynccontextmanager
     async def cell(self, cell_id, *, access='observe'):
