@@ -1,10 +1,11 @@
 # Code-created simulation sessions
 
-Status: prepared for SDK `0.1.0a4`, with publication and live rollout qualification
-pending. The matching broker, playground, host allocation, controls, and gateway
-must be deployed together before this flow can run. Isolated contract tests do
-not establish live deployment or hardware acceptance. Published PyPI `0.1.0a3`
-continues to provide the existing CLI and does not contain this API.
+This API targets SDK `0.1.0a4` and requires the matching broker, playground, host
+allocation, controls, and gateway. The canonical GPU simulation completed live
+qualification on 2026-12-30; see [release evidence](releasing.md#qualification-evidence).
+Package publication is tracked separately by the release workflow. SDK `0.1.0a3`
+does not contain this API. Existing unleased clients require compatible unmanaged
+targets; the managed GPU simulation requires a leased session.
 
 ## An ordinary Python trajectory
 
@@ -144,5 +145,11 @@ readiness, lost creation replies, renewal and permission refresh, generation and
 identity substitutions, viewer readiness and timeout, lease handshake mismatch,
 unsupported declarations, direct parameters and exact binding through renewal,
 automatic viewer admission before trajectory entry, and exception/interrupt
-cleanup. These tests
-do not establish GPU activation, browser SSO, or physical robot behavior.
+cleanup. These isolated tests do not establish deployed or physical behavior.
+
+Live candidate-wheel qualification on 2026-12-30 additionally covered normal SDK
+sign-in aligned with the browser account, two session camera viewers, three
+confirmed simulated moves, a 76.96-second renewable lease, confirmed releases,
+and a fresh second runtime without the prior session's saved pose. The printed
+URL was opened in the connected Chrome profile; automatic selection of a specific
+browser profile is not supported. No physical operation was performed.
