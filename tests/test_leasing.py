@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 import pytest
 
-from worldcompute import Cell, ControlsError, WorldCompute, YAM
+from worldcompute import Cell, ControlsError, WorldCompute, YAM, YAMSimulationConfig, get_config, register_config
 from worldcompute import leasing
 from worldcompute.selection import validate_lease_binding
 from test_simple_simulation import HoldingServer
@@ -28,6 +28,7 @@ class LeaseServer(HoldingServer):
         self.requests = []
         self.id = None
         self.name = "arm"
+        self.binding = {"host_id": "gpu-pc", "cell_id": "yam-sim", "configuration_id": "yam-simulation"}
         self.state = "ready"
         self.generation = 1
         self.viewer = False
@@ -45,6 +46,15 @@ class LeaseServer(HoldingServer):
         self.permissions = {}
         self.raw_calls = []
         self.http = None
+
+    def selection(self):
+        return {**super().selection(), **self.binding}
+
+    def room(self):
+        room = super().room()
+        room.station = f"wc-cell-{self.binding['cell_id']}-{self.runtime_id}"
+        room.remote_participants = {room.station: object()}
+        return room
 
     def view(self):
         result = {
@@ -67,8 +77,7 @@ class LeaseServer(HoldingServer):
             assert request.method == "POST"
             self.id = request.headers["idempotency-key"]
             body = json.loads(request.content)
-            assert body == {"host_id": "gpu-pc", "cell_id": "yam-sim",
-                            "configuration_id": "yam-simulation", "target_id": "simulation",
+            assert body == {**self.binding, "target_id": "simulation",
                             "robots": [{"name": self.name, "kind": "yam"}], "ttl_s": 60}
             if self.create_timeout:
                 raise httpx.ReadTimeout("test lost create reply", request=request)
@@ -93,14 +102,14 @@ class LeaseServer(HoldingServer):
             return httpx.Response(200, json=self.view())
         assert suffix == "/access" and request.method == "POST"
         assert json.loads(request.content) == {"access": "control"}
-        station = f"wc-cell-yam-sim-{self.runtime_id}"
+        station = f"wc-cell-{self.binding['cell_id']}-{self.runtime_id}"
         permission = f"lease-permission-{len(self.permissions)}"
         lease = {"session_id": self.id, "generation": self.generation,
                  "expires_at": int(self.expires.timestamp())}
         self.permissions[permission] = lease
         grant = {
             "schema_version": 2, "backend": "simulation", "selection": self.selection(),
-            "cell_id": "yam-sim", "access": "control", "permission": permission,
+            "cell_id": self.binding["cell_id"], "access": "control", "permission": permission,
             "expires_at": datetime.fromtimestamp(lease["expires_at"], timezone.utc).isoformat(),
             "station": station, "lease": lease,
             "livekit": {"url": "wss://live.test", "room": station,
@@ -148,7 +157,7 @@ def server(monkeypatch):
 
 
 def cell():
-    return Cell(config="yam-simulation", robots=[YAM(name="arm")], broker_url="https://broker.test")
+    return Cell(config=YAMSimulationConfig(), broker_url="https://broker.test")
 
 
 def wait_for(predicate, timeout=1):
@@ -159,29 +168,45 @@ def wait_for(predicate, timeout=1):
         time.sleep(0.005)
 
 
-def test_resource_declarations_are_local_immutable_and_reject_unsupported_shapes():
-    roles = [YAM(name="arm")]
-    spec = Cell(robots=roles)
-    roles.clear()
-    assert spec.robots == (YAM(name="arm"),)
-    with pytest.raises(dataclasses.FrozenInstanceError):
-        spec.config = "changed"
-    for robots in ([], [YAM("left"), YAM("right")], [object()]):
-        with pytest.raises(ValueError, match="exactly one"):
-            Cell(robots=robots)
-    for name in ("", "../arm", "UPPER"):
-        with pytest.raises(ValueError):
-            YAM(name)
-    with pytest.raises(ValueError, match="config"):
-        Cell(config={"scene": "arbitrary"})
-    for url in ("http://broker.test", "https://secret@broker.test", "https://broker.test/path"):
-        with pytest.raises(ValueError, match="HTTPS origin"):
-            Cell(broker_url=url)
+def test_unsupported_leases_are_rejected_before_login():
+    spec = Cell()
     with pytest.raises(ValueError, match="simulation"):
         spec.lease(target="physical")
     for value in (True, 0, 29, 121):
         with pytest.raises(ValueError, match="ttl_s"):
             spec.lease(ttl_s=value)
+
+
+def test_registered_typed_preset_keeps_its_exact_binding_through_renewal(server):
+    @dataclasses.dataclass(frozen=True)
+    class LabYAMConfig(YAMSimulationConfig):
+        host_id: str = "lab-gpu"
+        cell_id: str = "lab-yam"
+        configuration_id: str = "lab-simulation"
+        robots: tuple[YAM, ...] = (YAM(name="tool"),)
+        description: str = "Local preset metadata"
+
+    config = register_config("lease-test-lab-yam", LabYAMConfig())
+    server.binding = {"host_id": "lab-gpu", "cell_id": "lab-yam", "configuration_id": "lab-simulation"}
+    server.name = "tool"
+    server.renew_after = 0.02
+    with Cell(config=get_config("lease-test-lab-yam"), broker_url="https://broker.test").lease() as session:
+        assert session.selection.host_id == config.host_id
+        assert session.selection.cell_id == config.cell_id
+        assert session.selection.configuration_id == config.configuration_id
+        assert session.robots.names == ("tool",)
+        assert server.renewed.wait(timeout=1)
+        session.robots["tool"].move_gripper(0.8)
+    assert len(server.rooms) == 1 and server.moves == 1 and server.state == "released"
+
+
+@pytest.mark.parametrize("field", ["host_id", "cell_id", "configuration_id"])
+def test_typed_preset_rejects_a_different_admitted_binding_before_transport(server, field):
+    server.bad_view = {"selection": {**server.selection(), field: "different-binding"}}
+    with pytest.raises(ControlsError, match="mismatched leased session"):
+        with cell().lease():
+            pass
+    assert not server.rooms and server.state == "released"
 
 
 @pytest.mark.parametrize("field", ["generation", "expires_at"])

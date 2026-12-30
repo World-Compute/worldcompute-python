@@ -10,6 +10,7 @@ from .selection import RuntimeSelection
 __all__.append("RuntimeSelection")
 from .camera import CameraFrame, CameraStream
 __all__.extend(["CameraFrame", "CameraStream"])
-from .resources import Cell, YAM
+from .resources import Cell, CellConfig, YAM, YAMSimulationConfig, get_config, register_config
 from .leasing import LeasedSession, RobotHandles
-__all__.extend(["Cell", "YAM", "LeasedSession", "RobotHandles"])
+__all__.extend(["Cell", "CellConfig", "YAM", "YAMSimulationConfig", "get_config",
+                "register_config", "LeasedSession", "RobotHandles"])

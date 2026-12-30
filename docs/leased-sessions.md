@@ -8,9 +8,10 @@ is implied by these tests. The existing published CLI remains available.
 ## An ordinary Python trajectory
 
 ```python
-from worldcompute import Cell, YAM
+from worldcompute import Cell, YAMSimulationConfig
 
-cell = Cell(config="yam-simulation", robots=[YAM(name="arm")])
+config = YAMSimulationConfig()
+cell = Cell(config=config)
 
 with cell.lease(target="simulation") as session:
     (arm,) = session.robots
@@ -37,10 +38,51 @@ belong to that session and are not carried into the next lease. Existing unlease
 workflows keep their current behavior.
 
 The first version supports exactly one simulated YAM. Two-arm requests are
-rejected locally before sign-in or allocation. `config` names a configuration
-already published by the host; it does not upload an arbitrary scene. The default
-cell and host are `yam-sim` and `gpu-pc`. You can supply explicit `cell_id`,
-`host_id`, and an HTTPS `broker_url` to `Cell`.
+rejected locally before sign-in or allocation. `config` is a typed `CellConfig`
+object describing a configuration already published by a host. The built-in
+`YAMSimulationConfig` selects `gpu-pc` / `yam-sim` / `yam-simulation` and one
+robot named `arm`. `Cell()` uses that preset by default. An optional HTTPS
+`broker_url` belongs to `Cell`.
+
+## Extend and register typed presets
+
+Extend a frozen config dataclass to define reusable defaults, then register an
+instance under a local name:
+
+```python
+from dataclasses import dataclass
+from worldcompute import Cell, YAM, YAMSimulationConfig, get_config, register_config
+
+@dataclass(frozen=True)
+class MyYAMConfig(YAMSimulationConfig):
+    robots: tuple[YAM, ...] = (YAM(name="tool"),)
+
+config = register_config("my-yam", MyYAMConfig())
+cell = Cell(config=config)
+
+# Another part of this Python process can retrieve the same typed object.
+same_cell = Cell(config=get_config("my-yam"))
+```
+
+Registration is optional: `Cell(config=MyYAMConfig())` also works. The registry
+contains the built-in `yam-simulation` preset. `register_config` returns the same
+instance and preserves its subclass type; duplicate names are errors. Unknown
+names fail clearly. Put shared presets in an importable Python module to reuse
+their definitions across programs; the registry itself is process-local.
+
+`CellConfig` contains `host_id`, `cell_id`, `configuration_id`, and the ordered
+immutable `robots` tuple. Subclasses can override these defaults for another
+existing host configuration, or instances can supply explicit values. Both
+registration and `Cell` validate the binding and currently supported robot shape.
+An extended class can carry local application metadata, but additional fields
+are not sent to the host or used to configure simulation behavior.
+
+The local preset name never replaces the host's `configuration_id`. Leasing
+sends the typed object's binding and role declarations through the existing
+protocol. The broker verifies that configuration exists and pins the host's
+current configuration revision for that session. Registration performs no
+network calls, host publication, or allocation. Scene changes and new host
+configurations still require host-side support.
 
 ## Robot handles and the viewer
 
@@ -105,5 +147,6 @@ Hardware-free tests exercise real SDK HTTP admission, synchronous command
 dispatch, and LiveKit cleanup against isolated doubles. Coverage includes queued
 readiness, lost creation replies, renewal and permission refresh, generation and
 identity substitutions, viewer readiness and timeout, lease handshake mismatch,
-unsupported multi-arm declarations, and exception/interrupt cleanup. These tests
+unsupported multi-arm declarations, typed preset registration and exact binding
+through renewal, and exception/interrupt cleanup. These tests
 do not establish GPU activation, browser SSO, or physical robot behavior.

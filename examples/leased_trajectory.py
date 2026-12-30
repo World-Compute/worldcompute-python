@@ -1,10 +1,20 @@
 """Source preview: python examples/leased_trajectory.py (requires session backend)."""
 
-from worldcompute import Cell, YAM
+from dataclasses import dataclass
+
+from worldcompute import Cell, YAM, YAMSimulationConfig, register_config
+
+
+@dataclass(frozen=True)
+class TrajectoryConfig(YAMSimulationConfig):
+    """A reusable local preset for the host's existing YAM simulation."""
+
+    robots: tuple[YAM, ...] = (YAM(name="trajectory-arm"),)
 
 
 def main() -> None:
-    cell = Cell(config="yam-simulation", robots=[YAM(name="arm")])
+    config = register_config("trajectory-demo", TrajectoryConfig())
+    cell = Cell(config=config)
     with cell.lease(target="simulation") as session:
         (arm,) = session.robots
         # The terminal prints the session link even while the cell is preparing.
