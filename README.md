@@ -137,8 +137,8 @@ worldcompute run demo.py --cell yam-sim -- my-script-argument
 ## Going further
 
 - [Code-created simulation sessions (source preview)](docs/leased-sessions.md):
-  extend and register typed configuration presets, enter a renewable `Cell` lease,
-  and open its exact playground session from ordinary Python. Requires the matching session backend;
+  declare a `Cell` with typed robot, mode, and playground parameters, then enter
+  a renewable lease from ordinary Python. Requires the matching session backend;
   this API is not included in the published `0.1.0a3` package.
 - [Async Python example](examples/simple_simulation.py): manage your own
   `WorldCompute` client and connection; use `await robot.move_joints(...)`.

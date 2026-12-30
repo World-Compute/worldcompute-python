@@ -92,7 +92,7 @@ class _View:
             raise invalid from None
         if selection is not None and (
                 selection.host_id != session._cell.host_id or selection.cell_id != session._cell.cell_id
-                or selection.configuration_id != session._cell.config.configuration_id
+                or selection.configuration_id != session._cell.configuration_id
                 or selection.target_id != session._target):
             raise invalid
         if data["state"] == "ready" and (selection is None or data["generation"] <= 0):
@@ -293,7 +293,7 @@ class LeasedSession:
         self._create_attempted = True
         data = await self._client._broker_request("POST", "/v2/sessions", {
             "host_id": self._cell.host_id, "cell_id": self._cell.cell_id,
-            "configuration_id": self._cell.config.configuration_id, "target_id": self._target,
+            "configuration_id": self._cell.configuration_id, "target_id": self._target,
             "robots": [{"name": role.name, "kind": "yam"} for role in self._cell.robots],
             "ttl_s": self._ttl_s,
         }, idempotency_key=self.id)
@@ -393,6 +393,8 @@ class LeasedSession:
         self._network.start()
         try:
             self._network.run(self._start())
+            if self._cell.playground:
+                self.open_playground(wait=True, timeout=self._timeout)
         except BaseException:
             self._finish(preserve_error=True)
             raise

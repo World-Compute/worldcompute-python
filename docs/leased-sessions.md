@@ -8,15 +8,17 @@ is implied by these tests. The existing published CLI remains available.
 ## An ordinary Python trajectory
 
 ```python
-from worldcompute import Cell, YAMSimulationConfig
+from worldcompute import Cell, Mode, YAM
 
-config = YAMSimulationConfig()
-cell = Cell(config=config)
+cell = Cell(
+    robots=(YAM(name="arm"),),
+    mode=Mode.SIM,
+    playground=True,
+)
 
-with cell.lease(target="simulation") as session:
+with cell.lease() as session:
     (arm,) = session.robots
     print(session.playground_url)
-    session.open_playground(wait=True)
     arm.move_joints([0, 34, 45, -23, 11, 6], degrees=True, duration_s=3)
     arm.move_gripper(0.8)
 ```
@@ -28,61 +30,43 @@ An executable example is [leased_trajectory.py](../examples/leased_trajectory.py
 `Cell` and `YAM` are local declarations. Entering the `with` block restores the
 saved World Compute login or prompts for sign-in, requests a reservation, prints
 its playground URL, waits for the selected simulation to become ready, and
-connects one controller. Python enters the block only after fresh feedback is
-confirmed. The host owns simulation activation; the SDK cannot launch arbitrary
-host commands or physical hardware.
+connects one controller. With `playground=True`, it also opens the exact session
+page and waits for the authenticated observer's camera. Python enters the block
+only after fresh feedback and the requested viewer are confirmed. The host owns
+simulation activation; the SDK cannot launch arbitrary host commands or physical
+hardware.
 
 Each lease starts a fresh simulation runtime. Running the trajectory again starts
 a new simulation; it does not resume the previous session. Saved named poses
 belong to that session and are not carried into the next lease. Existing unleased
 workflows keep their current behavior.
 
-The first version supports exactly one simulated YAM. Two-arm requests are
-rejected locally before sign-in or allocation. `config` is a typed `CellConfig`
-object describing a configuration already published by a host. The built-in
-`YAMSimulationConfig` selects `gpu-pc` / `yam-sim` / `yam-simulation` and one
-robot named `arm`. `Cell()` uses that preset by default. An optional HTTPS
-`broker_url` belongs to `Cell`.
+## Typed constructor and supported schemas
 
-## Extend and register typed presets
+`Cell` accepts explicit keyword parameters:
 
-Extend a frozen config dataclass to define reusable defaults, then register an
-instance under a local name:
+- `robots`: an immutable tuple of supported robot declarations. This version
+  requires exactly one `YAM(name="arm")`; the role name can be changed.
+- `mode`: `Mode.SIM`, the default. `Mode.REAL` is reserved for future support
+  and rejected before sign-in or allocation.
+- `playground`: a strict boolean, default `False` for headless programs.
+- `broker_url`: an optional HTTPS origin; otherwise `WC_BROKER_URL` or the
+  standard World Compute origin is used.
 
-```python
-from dataclasses import dataclass
-from worldcompute import Cell, YAM, YAMSimulationConfig, get_config, register_config
+Pydantic validates the declaration internally. Unknown parameters, unsupported
+robot types or counts, malformed role names, and invalid mode/boolean values
+fail locally. `Cell` retains an immutable validated snapshot of its roles.
+World Compute owns the accepted schemas and runtime mappings. There is no
+`config=` parameter, user configuration subclass, or registration API.
 
-@dataclass(frozen=True)
-class MyYAMConfig(YAMSimulationConfig):
-    robots: tuple[YAM, ...] = (YAM(name="tool"),)
+The current implementation has one simulation schema. A discriminated union can
+be introduced when another supported mode needs a distinct schema. The typed
+constructor and internal validation must evolve together.
 
-config = register_config("my-yam", MyYAMConfig())
-cell = Cell(config=config)
-
-# Another part of this Python process can retrieve the same typed object.
-same_cell = Cell(config=get_config("my-yam"))
-```
-
-Registration is optional: `Cell(config=MyYAMConfig())` also works. The registry
-contains the built-in `yam-simulation` preset. `register_config` returns the same
-instance and preserves its subclass type; duplicate names are errors. Unknown
-names fail clearly. Put shared presets in an importable Python module to reuse
-their definitions across programs; the registry itself is process-local.
-
-`CellConfig` contains `host_id`, `cell_id`, `configuration_id`, and the ordered
-immutable `robots` tuple. Subclasses can override these defaults for another
-existing host configuration, or instances can supply explicit values. Both
-registration and `Cell` validate the binding and currently supported robot shape.
-An extended class can carry local application metadata, but additional fields
-are not sent to the host or used to configure simulation behavior.
-
-The local preset name never replaces the host's `configuration_id`. Leasing
-sends the typed object's binding and role declarations through the existing
-protocol. The broker verifies that configuration exists and pins the host's
-current configuration revision for that session. Registration performs no
-network calls, host publication, or allocation. Scene changes and new host
-configurations still require host-side support.
+This simulation maps internally to `gpu-pc` / `yam-sim` / `yam-simulation`.
+Those identifiers are not constructor overrides. The broker verifies that the
+configuration exists and pins its current host revision for the session. The
+public mode and playground preference do not add fields to the broker request.
 
 ## Robot handles and the viewer
 
@@ -94,10 +78,17 @@ provide simultaneous multi-arm motion.
 
 `session.playground_url` identifies the session without carrying a credential.
 The browser signs in independently and joins that exact runtime as an observer.
-Opening the page does not take Python's control claim. `open_playground(wait=True,
-timeout=120)` opens the page and waits for the broker's fresh viewer-presence
-signal. Waiting times out before the next Python statement can run. Use
-`wait=False` to open without waiting, or omit the call for headless execution.
+Opening the page does not take Python's control claim. `playground=True` opens
+the page automatically after the simulation is ready and waits for the broker's
+fresh viewer-presence signal before entering your trajectory block. If the
+browser cannot open automatically, use the printed link within the waiting
+period. Timeout, browser error, interruption, or renewal failure prevents entry
+into the block and triggers lease cleanup.
+
+For manual viewer control, use `playground=False` and call
+`session.open_playground(wait=True, timeout=120)` inside the block. Use
+`wait=False` to open without waiting. Opening is never performed by `Cell(...)`
+construction or by creating the lease context manager.
 
 The link is printed as soon as creation returns, including while queued or
 preparing. The URL remains useful for the final session status. The browser does
@@ -105,8 +96,11 @@ not keep a finished control lease alive.
 
 ## Lifetime and failures
 
-`cell.lease(timeout=120, ttl_s=60)` controls readiness waiting and the renewable
-lease duration. The broker accepts `ttl_s` between 30 and 120 seconds. A separate
+`cell.lease(timeout=120, ttl_s=60)` bounds each readiness stage and sets the
+renewable lease duration. With automatic playground enabled, `timeout` applies
+separately to simulation readiness and viewer readiness. Mode is selected on
+`Cell`; `lease` has no `target` parameter. The broker accepts `ttl_s` between 30
+and 120 seconds. A separate
 network thread renews the lease at the server's requested interval, including
 while the script sleeps or waits for a robot command. Renewed permissions must
 retain the same session, allocation generation, runtime, and controller identity.
@@ -147,6 +141,7 @@ Hardware-free tests exercise real SDK HTTP admission, synchronous command
 dispatch, and LiveKit cleanup against isolated doubles. Coverage includes queued
 readiness, lost creation replies, renewal and permission refresh, generation and
 identity substitutions, viewer readiness and timeout, lease handshake mismatch,
-unsupported multi-arm declarations, typed preset registration and exact binding
-through renewal, and exception/interrupt cleanup. These tests
+unsupported declarations, direct parameters and exact binding through renewal,
+automatic viewer admission before trajectory entry, and exception/interrupt
+cleanup. These tests
 do not establish GPU activation, browser SSO, or physical robot behavior.

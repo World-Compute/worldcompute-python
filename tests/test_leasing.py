@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import json
 import os
 from pathlib import Path
@@ -16,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 import pytest
 
-from worldcompute import Cell, ControlsError, WorldCompute, YAM, YAMSimulationConfig, get_config, register_config
+from worldcompute import Cell, ControlsError, Mode, WorldCompute, YAM
 from worldcompute import leasing
 from worldcompute.selection import validate_lease_binding
 from test_simple_simulation import HoldingServer
@@ -156,8 +155,9 @@ def server(monkeypatch):
     return server
 
 
-def cell():
-    return Cell(config=YAMSimulationConfig(), broker_url="https://broker.test")
+def cell(*, playground=False):
+    return Cell(robots=(YAM(name="arm"),), mode=Mode.SIM, playground=playground,
+                broker_url="https://broker.test")
 
 
 def wait_for(predicate, timeout=1):
@@ -170,30 +170,21 @@ def wait_for(predicate, timeout=1):
 
 def test_unsupported_leases_are_rejected_before_login():
     spec = Cell()
-    with pytest.raises(ValueError, match="simulation"):
+    with pytest.raises(TypeError, match="target"):
         spec.lease(target="physical")
     for value in (True, 0, 29, 121):
         with pytest.raises(ValueError, match="ttl_s"):
             spec.lease(ttl_s=value)
 
 
-def test_registered_typed_preset_keeps_its_exact_binding_through_renewal(server):
-    @dataclasses.dataclass(frozen=True)
-    class LabYAMConfig(YAMSimulationConfig):
-        host_id: str = "lab-gpu"
-        cell_id: str = "lab-yam"
-        configuration_id: str = "lab-simulation"
-        robots: tuple[YAM, ...] = (YAM(name="tool"),)
-        description: str = "Local preset metadata"
-
-    config = register_config("lease-test-lab-yam", LabYAMConfig())
-    server.binding = {"host_id": "lab-gpu", "cell_id": "lab-yam", "configuration_id": "lab-simulation"}
+def test_direct_cell_params_keep_supported_binding_and_named_role_through_renewal(server):
     server.name = "tool"
     server.renew_after = 0.02
-    with Cell(config=get_config("lease-test-lab-yam"), broker_url="https://broker.test").lease() as session:
-        assert session.selection.host_id == config.host_id
-        assert session.selection.cell_id == config.cell_id
-        assert session.selection.configuration_id == config.configuration_id
+    with Cell(robots=(YAM(name="tool"),), mode=Mode.SIM,
+              broker_url="https://broker.test").lease() as session:
+        assert session.selection.host_id == "gpu-pc"
+        assert session.selection.cell_id == "yam-sim"
+        assert session.selection.configuration_id == "yam-simulation"
         assert session.robots.names == ("tool",)
         assert server.renewed.wait(timeout=1)
         session.robots["tool"].move_gripper(0.8)
@@ -201,7 +192,7 @@ def test_registered_typed_preset_keeps_its_exact_binding_through_renewal(server)
 
 
 @pytest.mark.parametrize("field", ["host_id", "cell_id", "configuration_id"])
-def test_typed_preset_rejects_a_different_admitted_binding_before_transport(server, field):
+def test_cell_rejects_a_different_admitted_binding_before_transport(server, field):
     server.bad_view = {"selection": {**server.selection(), field: "different-binding"}}
     with pytest.raises(ControlsError, match="mismatched leased session"):
         with cell().lease():
@@ -278,6 +269,71 @@ def test_viewer_wait_opens_session_page_and_never_moves(server, monkeypatch):
     assert server.status_reads == 1 and server.moves == 0
 
 
+def test_playground_option_opens_and_waits_before_entering_user_code_while_renewing(server, monkeypatch):
+    opened = []
+    server.renew_after = 0.02
+
+    def open_browser(url, *, new):
+        opened.append((url, new))
+        # Waiting for browser sign-in must not stop lease renewal.
+        assert server.renewed.wait(timeout=1)
+        server.viewer = True
+        return True
+
+    monkeypatch.setattr(leasing.webbrowser, "open", open_browser)
+    declaration = cell(playground=True)
+    assert not opened and not server.requests
+    with declaration.lease() as session:
+        assert opened == [(session.playground_url, 2)]
+        assert server.status_reads >= 1 and server.viewer and server.renew_count >= 1
+        assert server.moves == 0
+    assert server.state == "released" and server.rooms[0].disconnected
+
+
+def test_playground_false_does_not_open_or_wait_for_a_viewer(server, monkeypatch):
+    def unexpected_open(*args, **kwargs):
+        pytest.fail("Headless cells must not open a browser")
+
+    monkeypatch.setattr(leasing.webbrowser, "open", unexpected_open)
+    with cell().lease() as session:
+        assert session.robots.names == ("arm",)
+    assert not server.viewer and server.status_reads == 0 and server.state == "released"
+
+
+def test_automatic_playground_timeout_releases_before_user_code(server, monkeypatch):
+    monkeypatch.setattr(leasing.webbrowser, "open", lambda *args, **kwargs: False)
+    with pytest.raises(ControlsError, match="playground observer"):
+        with cell(playground=True).lease(timeout=0.02):
+            pytest.fail("Viewer timeout must prevent entry into trajectory code")
+    assert server.state == "released" and server.moves == 0
+    assert server.rooms[0].disconnected and server.http.is_closed
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("browser unavailable"), KeyboardInterrupt()])
+def test_automatic_playground_error_or_interrupt_releases_before_user_code(server, monkeypatch, failure):
+    def fail_open(*args, **kwargs):
+        raise failure
+
+    monkeypatch.setattr(leasing.webbrowser, "open", fail_open)
+    with pytest.raises(type(failure)) as caught:
+        with cell(playground=True).lease():
+            pytest.fail("Failed browser startup must prevent entry into trajectory code")
+    assert caught.value is failure
+    assert server.state == "released" and server.moves == 0
+    assert server.rooms[0].disconnected and server.http.is_closed
+
+
+def test_renewal_failure_during_automatic_viewer_wait_releases_before_user_code(server, monkeypatch):
+    server.renew_after = 0.01
+    server.renew_error = True
+    monkeypatch.setattr(leasing.webbrowser, "open", lambda *args, **kwargs: True)
+    with pytest.raises(ControlsError, match="session ended"):
+        with cell(playground=True).lease(timeout=1):
+            pytest.fail("Lost lease authority must prevent entry into trajectory code")
+    assert server.renew_count >= 1 and server.state == "released" and server.moves == 0
+    assert server.rooms[0].disconnected and server.http.is_closed
+
+
 def test_viewer_timeout_releases_without_a_move(server, monkeypatch):
     monkeypatch.setattr(leasing.webbrowser, "open", lambda *args, **kwargs: False)
     with pytest.raises(ControlsError, match="playground observer"):
@@ -345,10 +401,14 @@ def test_renewal_failure_is_reported_on_clean_context_exit(server):
     "https://attacker.test/playground/sessions/x", "https://broker.test/?token=secret",
     "javascript:alert(1)", "https://user:secret@broker.test/playground/sessions/x",
 ])
-def test_untrusted_playground_url_is_rejected_before_connection(server, url):
+def test_untrusted_playground_url_is_rejected_before_connection(server, monkeypatch, url):
+    def unexpected_open(*args, **kwargs):
+        pytest.fail("Untrusted playground URLs must not open a browser")
+
+    monkeypatch.setattr(leasing.webbrowser, "open", unexpected_open)
     server.bad_view = {"playground_url": url}
     with pytest.raises(ControlsError, match="mismatched leased session"):
-        with cell().lease():
+        with cell(playground=True).lease():
             pass
     assert not server.rooms and server.state == "released"
 
