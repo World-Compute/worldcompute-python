@@ -31,6 +31,11 @@ connects one controller. Python enters the block only after fresh feedback is
 confirmed. The host owns simulation activation; the SDK cannot launch arbitrary
 host commands or physical hardware.
 
+Each lease starts a fresh simulation runtime. Running the trajectory again starts
+a new simulation; it does not resume the previous session. Saved named poses
+belong to that session and are not carried into the next lease. Existing unleased
+workflows keep their current behavior.
+
 The first version supports exactly one simulated YAM. Two-arm requests are
 rejected locally before sign-in or allocation. `config` names a configuration
 already published by the host; it does not upload an arbitrary scene. The default
