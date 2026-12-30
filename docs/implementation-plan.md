@@ -447,7 +447,18 @@ control. The editable development environment now also exposes `worldcompute`.
 GitHub release `v0.1.0a3` points to merged commit
 `596dbd69dcc6aa936728275cdd2a6e5ffbc23f26`. Push, PR, and release-build CI passed.
 Release workflow `52614614084` built and installed both console entry points,
-but its PyPI upload failed with `invalid-publisher`: the repository now belongs
-to `World-Compute`, and PyPI has no publisher matching those claims. The release
-is available from GitHub; PyPI publication is pending an owner configuration
-update. The README uses the immutable GitHub tag until that upload is completed.
+but its first PyPI upload failed with `invalid-publisher` after the repository
+moved to `World-Compute`. The existing PyPI project now has a trusted publisher
+for `World-Compute/worldcompute-python`, workflow `publish.yml`, environment
+`pypi`. [Attempt 2](https://github.com/World-Compute/worldcompute-python/actions/runs/52614614084/attempts/2)
+successfully published `0.1.0a3` using the original validated distribution
+artifact on 2026-12-30 UTC. The README now installs the published PyPI version.
+
+A fresh Python 3.11.14 virtual environment on macOS arm64, outside the source
+checkout, installed `worldcompute==0.1.0a3` from public PyPI with an isolated pip
+configuration and no cache. Dependency checks, version/help, both console entry
+points, and isolated `WorldCompute`/`RobotSession` imports passed. The downloaded
+wheel hash matched PyPI metadata. Both the wheel and source archive have trusted-publishing
+provenance for `World-Compute/worldcompute-python`, `publish.yml`, environment
+`pypi`, tag `v0.1.0a3`, and the original release commit above. This distribution
+verification performed no live sign-in, simulation, or physical robot operations.

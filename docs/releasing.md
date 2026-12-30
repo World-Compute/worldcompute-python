@@ -3,11 +3,11 @@
 Use PyPI trusted publishing; do not store a permanent PyPI token in GitHub.
 The author and maintainer are World Compute (team@worldcompute.org).
 
-## One-time owner setup
+## Publisher configuration
 
-Sign into the intended World Compute PyPI owner account, verify email, and enable
-PyPI-required two-factor authentication. For the first release, add a pending
-publisher at https://pypi.org/manage/account/publishing/ with:
+The `worldcompute` PyPI project already exists. Sign into its owner account,
+open the project's [Publishing settings](https://pypi.org/manage/project/worldcompute/settings/publishing/),
+and add or verify a GitHub Actions trusted publisher with:
 
 | Field | Value |
 |---|---|
@@ -17,10 +17,10 @@ publisher at https://pypi.org/manage/account/publishing/ with:
 | Workflow filename | `publish.yml` |
 | Environment | `pypi` |
 
-Create the GitHub repository environment `pypi` before publishing. The first
-successful upload creates the project under the account that registered the
-pending publisher. A name lookup returning 404 does not reserve the name.
-Reference: https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/
+The release workflow uses the GitHub repository environment `pypi`; that name
+must match the publisher. A pending publisher is only for creating a new PyPI
+project, not for repairing this existing project's configuration. See
+[adding a publisher to an existing project](https://docs.pypi.org/trusted-publishers/adding-a-publisher/).
 
 ## Release
 
@@ -44,6 +44,12 @@ publisher registered for the old owner does not authorize the new owner: verify
 the PyPI project's publisher matches the current owner, repository, workflow,
 and environment. A failed publishing job is not a published release.
 
+After fixing a publisher mismatch, rerun only the failed publishing job when
+the same run's build passed and its distribution artifact is still available.
+This reuses the tested wheel and source archive from the original release
+commit. Verify whether either file reached PyPI before retrying; do not move
+the release tag or rebuild different contents under an uploaded version.
+
 ## Qualification evidence
 
 - Remote simulation: request `339982bb-c4f2-4fdb-af50-2046d1687c75`, completed,
@@ -55,4 +61,14 @@ and environment. A failed publishing job is not a published release.
 - Release wheel `0.1.0a1`: installed with dependencies into a fresh virtualenv,
   outside the source checkout. Installed `worldcompute-quickstart` completed
   remote simulation request `8c047284-e223-4e2d-be99-1e85c4d103f5`, measured all
-  six targets, then stopped/released. Public PyPI installation remains pending.
+  six targets, then stopped/released. That check did not verify installation
+  from public PyPI.
+- Public PyPI `0.1.0a3`, 2026-12-30 UTC: the original release artifacts published
+  successfully in [workflow attempt 2](https://github.com/World-Compute/worldcompute-python/actions/runs/52614614084/attempts/2).
+  A fresh Python 3.11.14 environment on macOS arm64, outside the source tree,
+  passed installation, `pip check`, version/help, both console entry points,
+  and isolated imports.
+  The installed wheel hash matched PyPI metadata; wheel and source provenance
+  matched the configured publisher and release commit
+  `596dbd69dcc6aa936728275cdd2a6e5ffbc23f26`. This check performed no live sign-in
+  or runtime operations.
