@@ -35,7 +35,14 @@ jobs:
           /tmp/wc-wheel/bin/worldcompute --version
           /tmp/wc-wheel/bin/worldcompute run --help
           /tmp/wc-wheel/bin/worldcompute-quickstart --help
-          /tmp/wc-wheel/bin/python -c 'from worldcompute import WorldCompute, RobotSession'
+          /tmp/wc-wheel/bin/python - <<'PYCODE'
+          from importlib.resources import files
+          from worldcompute import Cell, Mode, RobotSession, WorldCompute, YAM
+          cell = Cell(robots=(YAM(name="arm"),), mode=Mode.SIM, playground=True)
+          assert cell.configuration_id == "yam-simulation"
+          assert cell.playground is True
+          assert files("worldcompute").joinpath("py.typed").is_file()
+          PYCODE
       - uses: actions/upload-artifact@v4
         with:
           name: distributions

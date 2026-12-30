@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from contextlib import asynccontextmanager
 
 from .session import ControlsError, OutcomeUnknown
-from .selection import RuntimeSelection, validate_runtime_handshake
+from .selection import RuntimeSelection, validate_runtime_grant, validate_runtime_handshake
 
 _TERMINAL = frozenset(("succeeded", "aborted", "canceled", "rejected"))
 
@@ -64,6 +64,8 @@ class CellSession:
         self.backend = "simulation" if selection is not None else None
         self._version = 2 if selection is not None else 1
         self._permission = grant["permission"]
+        self._lease = dict(grant["lease"]) if "lease" in grant else None
+        self._livekit_identity = dict(grant["livekit"]) if "livekit" in grant else None
         self._expires = datetime.fromisoformat(grant["expires_at"].replace("Z", "+00:00"))
         if self._expires.tzinfo is None:
             raise ControlsError("Broker permission expiry must include a timezone")
@@ -117,7 +119,22 @@ class CellSession:
         """Confirm the signed selection at the gateway before claiming control."""
         if self.selection is None:
             raise ControlsError("An explicit runtime selection is required")
-        validate_runtime_handshake(await self._rpc("session.open"), self.selection)
+        validate_runtime_handshake(await self._rpc("session.open"), self.selection, lease=self._lease)
+
+    def _refresh_lease_permission(self, grant: dict[str, typing.Any],
+                                   lease: dict[str, typing.Any]) -> None:
+        """Replace only the permission of this exact still-connected lease."""
+        if self.selection is None or self._lease is None or self.closed or self.failure:
+            raise ControlsError("Cannot renew a closed or unleased cell session")
+        validate_runtime_grant(grant, self.selection, self.access, lease=lease)
+        if (lease["session_id"] != self._lease["session_id"]
+                or lease["generation"] != self._lease["generation"]
+                or any(grant["livekit"][key] != self._livekit_identity[key]
+                       for key in ("identity", "room", "url"))):
+            raise ControlsError("Lease renewal changed the connected runtime or controller identity")
+        self._permission = grant["permission"]
+        self._expires = datetime.fromisoformat(grant["expires_at"].replace("Z", "+00:00"))
+        self._lease = dict(lease)
 
     async def status(self) -> dict[str, typing.Any]:
         """Return the last ROS state snapshot and its freshness."""
