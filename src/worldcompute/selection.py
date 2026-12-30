@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import uuid
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -86,16 +87,39 @@ class RuntimeSelection:
                    runtime_id=readiness["runtime_id"])
 
 
-def validate_runtime_grant(grant: dict[str, Any], selection: RuntimeSelection, access: str) -> None:
+def validate_lease_binding(lease: object) -> dict[str, Any]:
+    """Validate a live broker lease identity independently of its transport."""
+    invalid = ControlsError("Cell broker returned an invalid lease binding")
+    if not isinstance(lease, dict) or set(lease) != {"session_id", "generation", "expires_at"}:
+        raise invalid
+    try:
+        if (str(uuid.UUID(lease["session_id"])) != lease["session_id"]
+                or type(lease["generation"]) is not int or not 1 <= lease["generation"] <= 2**53 - 1
+                or type(lease["expires_at"]) is not int
+                or not 1 <= lease["expires_at"] <= 2**53 - 1):
+            raise invalid
+    except (ValueError, TypeError, AttributeError):
+        raise invalid from None
+    if lease["expires_at"] <= datetime.now(timezone.utc).timestamp():
+        raise ControlsError("Cell broker returned an expired lease binding")
+    return dict(lease)
+
+
+def validate_runtime_grant(grant: dict[str, Any], selection: RuntimeSelection, access: str,
+                           *, lease: dict[str, Any] | None = None) -> None:
     """Reject substituted or malformed broker grants before opening LiveKit."""
     invalid = ControlsError("Cell broker returned an invalid or mismatched runtime grant")
     expected = {"schema_version", "cell_id", "backend", "selection", "access", "permission",
                 "expires_at", "station", "livekit"}
+    if lease is not None:
+        validate_lease_binding(lease)
+        expected.add("lease")
     station = f"wc-cell-{selection.cell_id}-{selection.runtime_id}"
     if (set(grant) != expected or type(grant["schema_version"]) is not int
             or grant["schema_version"] != 2 or grant["cell_id"] != selection.cell_id
             or grant["backend"] != "simulation" or grant["selection"] != selection.to_dict()
-            or grant["access"] != access or grant["station"] != station):
+            or grant["access"] != access or grant["station"] != station
+            or (lease is not None and grant.get("lease") != lease)):
         raise invalid
     credentials = grant["livekit"]
     if (not isinstance(credentials, dict)
@@ -119,9 +143,14 @@ def validate_runtime_grant(grant: dict[str, Any], selection: RuntimeSelection, a
         raise invalid from None
     if datetime.now(timezone.utc) >= expires_at:
         raise ControlsError("Cell broker returned an expired runtime grant")
+    if lease is not None and expires_at.timestamp() > lease["expires_at"]:
+        raise invalid
 
 
-def validate_runtime_handshake(result: dict[str, Any], selection: RuntimeSelection) -> None:
-    if (set(result) != {"backend", "selection"} or result["backend"] != "simulation"
-            or result["selection"] != selection.to_dict()):
+def validate_runtime_handshake(result: dict[str, Any], selection: RuntimeSelection,
+                               *, lease: dict[str, Any] | None = None) -> None:
+    expected = {"backend", "selection"} | ({"lease"} if lease is not None else set())
+    if (set(result) != expected or result["backend"] != "simulation"
+            or result["selection"] != selection.to_dict()
+            or (lease is not None and result.get("lease") != lease)):
         raise ControlsError("Cell gateway returned a mismatched runtime; no control was claimed")

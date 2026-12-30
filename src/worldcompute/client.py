@@ -25,6 +25,10 @@ _BROKER_ERROR_CODES = frozenset({
     'invalid_request', 'service_unavailable',
     'target_not_found', 'unsupported_target', 'configuration_changed', 'runtime_changed',
     'runtime_unavailable', 'control_busy', 'host_unavailable', 'livekit_unavailable',
+    'session_not_found', 'session_not_ready', 'session_expired', 'session_released',
+    'lease_expired', 'lease_conflict', 'idempotency_conflict', 'invalid_session_id',
+    'unsupported_configuration', 'allocation_unavailable',
+    'session_not_active', 'lease_renewal_unavailable', 'leasing_unavailable',
 })
 
 
@@ -241,8 +245,10 @@ class WorldCompute:
     async def robots(self):
         return (await self._request('GET', '/api/sdk/v1/robots'))['robots']
 
-    async def _broker_request(self, method, path, body=None):
+    async def _broker_request(self, method, path, body=None, *, idempotency_key=None):
         headers = await self._credentials()
+        if idempotency_key is not None:
+            headers['Idempotency-Key'] = idempotency_key
         try:
             response = await self.broker_http.request(method, path, headers=headers, json=body)
         except httpx.RequestError:
@@ -304,7 +310,6 @@ class WorldCompute:
         Context exit cancels tracked moves, releases control, and disconnects.
         """
         from urllib.parse import quote
-        from .cell import CellSession
 
         if not isinstance(selection, RuntimeSelection):
             raise ValueError('selection must be a RuntimeSelection')
@@ -313,7 +318,15 @@ class WorldCompute:
         grant = await self._broker_request(
             'POST', '/v2/cells/' + quote(selection.cell_id, safe='') + '/access',
             {'access': access, 'selection': selection.to_dict()})
-        validate_runtime_grant(grant, selection, access)
+        async with self._connect_runtime_grant(grant, selection, access) as session:
+            yield session
+
+    @asynccontextmanager
+    async def _connect_runtime_grant(self, grant, selection, access, *, lease=None):
+        """Join a validated admission without issuing another broker request."""
+        from .cell import CellSession
+
+        validate_runtime_grant(grant, selection, access, lease=lease)
         from livekit import rtc
         if self.room_factory is None:
             room = rtc.Room()
