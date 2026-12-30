@@ -24,20 +24,38 @@ project, not for repairing this existing project's configuration. See
 
 ## Release
 
-1. Merge the release PR with green CI. Check `pyproject.toml` version.
-2. Publish a GitHub prerelease tagged `v0.1.0a3` from that exact merged commit.
+The next candidate is `0.1.0a4`. It adds typed `Cell(robots=..., mode=...,
+playground=True)` declarations, renewable simulation leases, and a session-bound
+playground. `0.1.0a3` remains the current published package. Publication and live
+qualification of the new flow are pending.
+
+1. Qualify the matching broker, playground, host allocation, controls, and gateway
+   deployment using the candidate wheel. Check fresh runtime allocation, confirmed
+   simulated motion, viewer readiness, renewal, and release/interrupt cleanup.
+   No physical hardware is part of this release qualification.
+2. Select the exact qualified commit with green CI and check its `pyproject.toml`
+   version. Normally this is a merged release PR; an explicitly authorized branch
+   prerelease can use its exact commit while review continues. Publish the GitHub
+   prerelease tagged `v0.1.0a4` from that commit. Do not merge a PR as an incidental
+   publishing step or move an existing release tag.
 3. The `publish.yml` workflow tests, builds and checks the distributions, installs
-   the wheel into a clean environment, then publishes using short-lived identity.
-4. Verify `python -m pip install worldcompute==0.1.0a3` in a new environment.
+   the wheel into a clean environment, checks the typed `Cell` import and `py.typed`
+   marker, then publishes using short-lived identity. The workflow runs only when
+   the GitHub release is published; pushing a branch or tag alone does not publish.
+4. Verify `python -m pip install worldcompute==0.1.0a4` in a new environment.
    Outside the source tree, check `worldcompute --version`, `worldcompute --help`,
    `worldcompute run --help`, and the retained `worldcompute-quickstart --help`.
-5. Run `worldcompute cells`, then `worldcompute run demo.py --cell yam-sim`
-   against the exact running simulation. Verify confirmed motion and cleanup,
-   saved-login reuse, and an interrupted move. Physical testing is separate.
-6. Update README and website publication status only after upload succeeds.
+   Compare the installed artifact's hash with PyPI metadata and check its provenance.
+5. Run `python examples/leased_trajectory.py` with the installed package against
+   the qualified session backend. Confirm the session playground opens and no
+   trajectory command runs before its viewer is ready. Verify cached-login reuse,
+   release, and interruption using the simulation only.
+6. Update README and publication status only after upload succeeds. Upgrade the
+   Mac trajectory playground to the exact published version and retain the old
+   commands-only script separately.
 
 Do not reuse a published version. For a defective release, yank it on PyPI and
-publish a corrected version. No hardware or service rollout is involved.
+publish a corrected version. Package publishing does not deploy the backend.
 
 The GitHub repository moved from `worldcompute001` to `World-Compute`. A trusted
 publisher registered for the old owner does not authorize the new owner: verify

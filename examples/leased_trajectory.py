@@ -1,4 +1,4 @@
-"""Source preview: python examples/leased_trajectory.py (requires session backend)."""
+"""Run with Python and SDK 0.1.0a4 after the matching session backend is ready."""
 
 from worldcompute import Cell, Mode, YAM
 

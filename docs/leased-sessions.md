@@ -1,9 +1,10 @@
 # Code-created simulation sessions
 
-Status: implemented in the source checkout with isolated contract tests. This
-API is not part of PyPI `0.1.0a3` and requires the matching broker, playground,
-host allocation, and gateway changes. No live deployment or hardware acceptance
-is implied by these tests. The existing published CLI remains available.
+Status: prepared for SDK `0.1.0a4`, with publication and live rollout qualification
+pending. The matching broker, playground, host allocation, controls, and gateway
+must be deployed together before this flow can run. Isolated contract tests do
+not establish live deployment or hardware acceptance. Published PyPI `0.1.0a3`
+continues to provide the existing CLI and does not contain this API.
 
 ## An ordinary Python trajectory
 

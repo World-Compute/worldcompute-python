@@ -136,10 +136,10 @@ worldcompute run demo.py --cell yam-sim -- my-script-argument
 
 ## Going further
 
-- [Code-created simulation sessions (source preview)](docs/leased-sessions.md):
+- [Code-created simulation sessions (0.1.0a4 release candidate)](docs/leased-sessions.md):
   declare a `Cell` with typed robot, mode, and playground parameters, then enter
-  a renewable lease from ordinary Python. Requires the matching session backend;
-  this API is not included in the published `0.1.0a3` package.
+  a renewable lease from ordinary Python. Publication and matching session-backend
+  rollout are pending; this API is not included in the published `0.1.0a3` package.
 - [Async Python example](examples/simple_simulation.py): manage your own
   `WorldCompute` client and connection; use `await robot.move_joints(...)`.
 - [Live camera viewer](examples/watch_simulation.py): receive the GPU's MuJoCo
